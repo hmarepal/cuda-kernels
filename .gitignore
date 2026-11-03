@@ -1,0 +1,4 @@
+app
+vadd
+vadd_cpu
+*.o
