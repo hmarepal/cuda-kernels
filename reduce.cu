@@ -1,6 +1,6 @@
-// 10.0 ms
+// 1,000,000 - 0.003 ms
+// 100,000,000 - 4.95
 #include <iostream>
-#include <ostream>
 using namespace std;
 
 __global__
@@ -22,7 +22,7 @@ void reduceNaive(const float* d_a, float* d_partial, int N){
 
 
 int main(){
-    int N = 1'000'000; 
+    int N = 100'000'000; 
 
     // 1 million floats initialized - garbage memory
     float* a = new float[N];
@@ -46,12 +46,31 @@ int main(){
     cudaMalloc(&d_partial, blocks * sizeof(float));
 
 
-                     // stamp "start" in the GPU queue
-    reduceNaive<<<blocks, threads>>>(d_a, d_partial, N);   // launch job 
+    // warm-up launch: absorbs one-time setup so it does not pollute the timing
+    reduceNaive<<<blocks, threads>>>(d_a, d_partial, N);
+    cudaDeviceSynchronize(); 
     cudaError_t err = cudaGetLastError();
     if (err != cudaSuccess) {
         cout << "CUDA error: " << cudaGetErrorString(err) << endl;
     }
+
+    // cudaEvents are timestamps recorded by the GPU itself, in its own work queue
+    cudaEvent_t start, stop;
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+
+    cudaEventRecord(start);                          // stamp "start" in the GPU queue
+    reduceNaive<<<blocks, threads>>>(d_a, d_partial, N);   // the launch we actually time
+    cudaEventRecord(stop);                           // stamp "stop" right after the kernel
+    cudaEventSynchronize(stop);                      // CPU waits until the GPU reaches "stop"
+
+    float ms = 0;
+    cudaEventElapsedTime(&ms, start, stop);
+    cout << "N = " << N << ", kernel time: " << ms << " ms" << endl;
+
+    cudaEventDestroy(start);
+    cudaEventDestroy(stop);
+
     cudaMemcpy(partial, d_partial, blocks * sizeof(float), cudaMemcpyDeviceToHost);
     cudaFree(d_a); 
     cudaFree(d_partial); 
