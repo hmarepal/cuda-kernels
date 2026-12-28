@@ -223,3 +223,54 @@ for i in {31..36}; do SMALL_TEST=1 INPUT_SEED=$i ORDER_SEED=$i /tmp/sgemm > /tmp
 python3 paired.py /tmp/copy-*.csv
 python3 paired.py /tmp/small-*.csv
 ```
+
+## 1024 scheduling, shared loads and registers, 2026-12-28
+
+Baseline 166f247. Same hardware, pedantic FP32 reference, exact input family
+and warm event protocol. Tested whether remapping lanes or increasing work
+per thread closes the 1024 gap. banks.csv is the initial sweep. bank-all.csv
+adds a third warp mapping and a split-K candidate. At 1024 with K8 and
+64×128 blocks, H8 to H16 increased the register tile from 8×8 to 16×8
+and halved threads per block. Median time rose from 0.179 to 0.214 ms.
+The H16 pilot profile reached 255 registers and 8.86% occupancy. The usual
+K16 H8 baseline used 149. This changes more than the register count.
+
+Nsight at 1024 shows a different cuBLAS launch from 2048. Its grid has 256
+blocks versus our original 128. Giving each output tile two independent
+K partitions improved the main kernel's eligible warps per scheduler from
+1.33 to 1.62 and waves per SM from 0.71 to 1.42. This supports a scheduling
+explanation without proving it is the only factor. Both use 149 registers.
+A second kernel sums the partial results inside the timer, using an extra
+4 MiB at 1024. Split-K changes summation order for arbitrary floats.
+compare-53 through 55 directly compare both strategies and lane mappings.
+At 1024 split medians were 158–159 us vs 175–183 us unsplit. At 2048
+splitting was slower in two of three runs, so retain the original there.
+
+bank-profile.txt contains selected counters and summed LDS source statistics
+at 1024, 2048 and the earlier 1024 H16 pilot. The instruction view shows
+zero excessive shared-load wavefronts in all three mappings. Aggregate
+conflicts persist (902 unsplit vs 16074 split at 1024, 32299 unsplit at
+2048). These counters do not establish a cycle penalty or identify its
+source. The faster split variant had more reported conflicts.
+
+Frozen bank-41 through 52 runs with independent input and order seeds,
+nine paired rounds per run. All exact checks passed. Pooled medians in ms.
+
+| N | Selected | Custom | cuBLAS | Round wins | Run wins |
+|---|---|---|---|---|---|
+|1024|split|0.158781|0.173943|101/108|12/12|
+|2048|unsplit|1.076941|1.109454|69/108|11/12|
+
+bank-check.csv is a separate seed 56 regression after CLI cleanup.
+Use BANK_TEST=final for the selected 1024 and 2048 paths. No change to
+COPY_FINAL. BANK_TEST=all runs the sweep and compare runs the ablation.
+
+```sh
+nvcc -O3 -arch=native bench.cu -lcublas -o /tmp/bank
+for i in {41..52}; do BANK_TEST=final INPUT_SEED=$i ORDER_SEED=$i /tmp/bank > /tmp/bank-$i.csv; done
+python3 paired.py /tmp/bank-??.csv
+PROFILE_1024=1 BANK_TEST=compare bash inspect-sass.sh /tmp/bank
+BANK_TEST=compare bash inspect-sass.sh /tmp/bank
+PROFILE_1024=1 BANK_TEST=64x128k8h16w0p4 bash inspect-sass.sh /tmp/bank
+# Pass the three printed directories to python3 bank-report.py in order.
+```

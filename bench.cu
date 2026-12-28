@@ -36,6 +36,7 @@ struct Case {
     void (*special)(const float*, const float*, float*);
     int height = 8;
     void (*tile)(const float*, const float*, float*, int) = nullptr;
+    int split=1;
 };
 
 template<int N> void run(cublasHandle_t handle) {
@@ -50,13 +51,13 @@ template<int N> void run(cublasHandle_t handle) {
     float *A,*B,*C;
     CHECK(cudaMalloc(&A,bytes));
     CHECK(cudaMalloc(&B,bytes));
-    CHECK(cudaMalloc(&C,bytes));
+    CHECK(cudaMalloc(&C,bytes*(std::getenv("BANK_TEST") ? 2 : 1)));
     CHECK(cudaMemcpy(A,a.data(),bytes,cudaMemcpyHostToDevice));
     CHECK(cudaMemcpy(B,b.data(),bytes,cudaMemcpyHostToDevice));
 
     std::vector<Case> cases{{"cublas",0,0,nullptr,nullptr}};
     bool tensor = std::getenv("TENSOR_GEMM") != nullptr;
-    bool tiles = std::getenv("TILED_GEMM") != nullptr;
+    bool tiles = std::getenv("TILED_GEMM") || std::getenv("BANK_TEST");
     if (tiles) {
         static_assert(N%128==0);
 #define ADD(M,W,K,D) cases.push_back({"tile" #K "d" #D,W,M,nullptr,nullptr,8,tiled<M,W,K,D>})
@@ -114,6 +115,22 @@ template<int N> void run(cublasHandle_t handle) {
             }
 #undef COPY
         }
+        if (const char* filter=std::getenv("BANK_TEST")) {
+            if (std::string(filter)=="final") filter=N==1024 ? "split" : "64x128k16h8w0p4";
+            cases.resize(1);
+#define BANK(M,W,K,H,R,P) if (std::string(filter)=="all" || (std::string(filter)=="compare" && M==64 && W==128 && K==16 && H==8 && P==4) || std::string(filter)==#M "x" #W "k" #K "h" #H "w" #R "p" #P) \
+    cases.push_back({#M "x" #W "k" #K "h" #H "w" #R "p" #P,W,M,nullptr,nullptr,H,tiled<M,W,K,true,H,R,8,P,2>})
+            BANK(64,128,16,8,0,4); BANK(64,128,16,8,1,4);
+            BANK(64,128,16,8,0,0); BANK(64,128,16,8,1,0);
+            BANK(64,128,8,8,0,4); BANK(64,128,8,16,0,4);
+            BANK(128,128,8,8,0,4); BANK(128,128,8,16,0,4);
+            BANK(128,128,8,16,1,4); BANK(128,128,16,8,0,4);
+            BANK(64,128,16,8,2,4);
+            if (std::string(filter)=="all" || std::string(filter)=="compare" || std::string(filter)=="split")
+                cases.push_back({"split",128,64,nullptr,nullptr,8,tiled<64,128,16,true,8,0,8,4,2,0,2>,2});
+            if (cases.size()==1) abort();
+#undef BANK
+        }
     } else if (tensor) {
         cases.push_back({"wmma",32,4,nullptr,nullptr});
         cases.push_back({"cublas_tf32",0,0,nullptr,nullptr});
@@ -131,7 +148,8 @@ template<int N> void run(cublasHandle_t handle) {
     }
     auto launch = [&](const Case& v) {
         if (v.tile) {
-            v.tile<<<dim3(N/v.x,N/v.y),v.x*v.y/(8*v.height)>>>(A,B,C,N);
+            v.tile<<<dim3(N/v.x,N/v.y,v.split),v.x*v.y/(8*v.height)>>>(A,B,C,N);
+            if (v.split==2) merge_partials<<<count/256,256>>>(C,count);
         } else if (v.name == "wmma") {
             naive_tf32<N><<<dim3(N/16,N/64),dim3(32,4)>>>(A,B,C);
         } else if (!v.x) {
@@ -147,7 +165,7 @@ template<int N> void run(cublasHandle_t handle) {
         }
     };
     for (auto& v : cases) {
-        CHECK(cudaMemset(C,255,bytes));
+        CHECK(cudaMemset(C,255,bytes*v.split));
         launch(v);
         CHECK(cudaGetLastError());
         CHECK(cudaMemcpy(out.data(),C,bytes,cudaMemcpyDeviceToHost));
@@ -166,7 +184,7 @@ template<int N> void run(cublasHandle_t handle) {
             exit(1);
         }
     }
-    if (N == 2048 && std::getenv("PROFILE_GEMM")) {
+    if (std::getenv("PROFILE_GEMM")) {
         for (auto& v : cases) {
             if (!tiles && !tensor && v.x && !(v.name == "original" && v.x == 16 && v.y == 16) &&
                 !(v.name == "u32" && v.x == 32 && v.y == 16)) continue;
@@ -215,11 +233,11 @@ int main(int argc,char**) {
     CHECK(cublasGetVersion(h,&version));
     fprintf(stderr,"cuBLAS %d\n",version);
     puts("n,variant,x,y,round,ms");
-    if (std::getenv("SMALL_TEST")) run<1024>(h);
+    if (std::getenv("SMALL_TEST") || std::getenv("PROFILE_1024")) run<1024>(h);
     else if (std::getenv("PROFILE_GEMM")) run<2048>(h);
     else {
-        run<512>(h);
-        if (argc==1) { run<1024>(h); run<2048>(h); }
+        if (std::getenv("BANK_TEST")) { run<1024>(h); if (argc==1) run<2048>(h); }
+        else { run<512>(h); if (argc==1) { run<1024>(h); run<2048>(h); } }
     }
     CHECK(cublasDestroy(h));
 }
