@@ -86,3 +86,12 @@ show shared staging and these consecutive FFMA operands show register reuse
 The counters cannot isolate the gain from each optimization. A controlled
 next test would add only shared tiles to the original and compare sector
 counts, load/store pressure and event times on the same inputs.
+
+## FP32 retest at c10f865, 2026-12-28
+
+Repeated the full event sweep above, redirecting to retest.csv and running
+`python3 summarize.py gemm.csv retest.csv`. All checks passed. Original,
+previously selected tuned and cuBLAS median ms respectively were
+0.16915 / 0.15251 / 0.04043 (512), 1.36312 / 1.28051 / 0.17510 (1024)
+and 10.92709 / 10.39002 / 1.11391 (2048). No custom median beat the
+first cuBLAS median at its size. Same scalar kernels, no Tensor Core rewrite.
