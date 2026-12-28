@@ -1,0 +1,130 @@
+#include <cuda_runtime.h>
+#include <cublas_v2.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <string>
+#include <vector>
+#include "naive.cuh"
+
+#define CHECK(expr) do { auto rc = (expr); if (rc != 0) { \
+    fprintf(stderr, "%s failed (%d)\n", #expr, int(rc)); exit(1); } } while (0)
+
+// Square, aligned benchmark cases only. Each thread still computes one output.
+template<int N, int U, int Chains>
+__global__ void tuned(const float* __restrict__ a, const float* __restrict__ b,
+                      float* __restrict__ c) {
+    int i = blockIdx.y * blockDim.y + threadIdx.y;
+    int j = blockIdx.x * blockDim.x + threadIdx.x;
+    float sums[Chains] = {};
+    #pragma unroll U
+    for (int k = 0; k < N; ++k)
+        sums[k % Chains] += a[i*N+k] * b[k*N+j];
+    #pragma unroll
+    for (int t = 1; t < Chains; ++t) sums[0] += sums[t];
+    c[i*N+j] = sums[0];
+}
+
+struct Case {
+    std::string name;
+    int x, y;
+    decltype(&matmul) original;
+    void (*special)(const float*, const float*, float*);
+};
+
+template<int N> void run(cublasHandle_t handle) {
+    constexpr int count = N*N;
+    constexpr size_t bytes = count*sizeof(float);
+    std::vector<float> a(count), b(count), ref(count), out(count);
+    std::mt19937 rng(42);
+    // Exact binary fractions. Even the worst dot product fits FP32 exactly.
+    for (auto* v : {&a,&b})
+        for (float& f : *v) f = (int(rng()%127)-63)/64.f;
+    float *A,*B,*C;
+    CHECK(cudaMalloc(&A,bytes));
+    CHECK(cudaMalloc(&B,bytes));
+    CHECK(cudaMalloc(&C,bytes));
+    CHECK(cudaMemcpy(A,a.data(),bytes,cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpy(B,b.data(),bytes,cudaMemcpyHostToDevice));
+
+    std::vector<Case> cases{{"cublas",0,0,nullptr,nullptr}};
+    for (auto block : {dim3(16,16),dim3(32,4),dim3(32,8),dim3(32,16),
+                       dim3(64,2),dim3(64,4),dim3(128,2),dim3(16,8)}) {
+        int x = block.x, y = block.y;
+        if (N%x || N%y) abort();
+        cases.push_back({"original",x,y,matmul,nullptr});
+        cases.push_back({"u1",x,y,nullptr,tuned<N,1,1>});
+        cases.push_back({"u4",x,y,nullptr,tuned<N,4,1>});
+        cases.push_back({"u8",x,y,nullptr,tuned<N,8,1>});
+        cases.push_back({"u16",x,y,nullptr,tuned<N,16,1>});
+        cases.push_back({"u32",x,y,nullptr,tuned<N,32,1>});
+        cases.push_back({"u16c4",x,y,nullptr,tuned<N,16,4>});
+    }
+    auto launch = [&](const Case& v) {
+        if (!v.x) {
+            // Column-major interpretation computes C^T = B^T A^T.
+            float one=1, zero=0;
+            CHECK(cublasGemmEx(handle,CUBLAS_OP_N,CUBLAS_OP_N,N,N,N,
+                &one,B,CUDA_R_32F,N,A,CUDA_R_32F,N,&zero,C,CUDA_R_32F,N,
+                CUBLAS_COMPUTE_32F_PEDANTIC,CUBLAS_GEMM_DEFAULT));
+        } else {
+            dim3 grid(N/v.x,N/v.y), block(v.x,v.y);
+            if (v.original) matmul<<<grid,block>>>(A,B,C,N,N,N);
+            else v.special<<<grid,block>>>(A,B,C);
+        }
+    };
+    for (auto& v : cases) {
+        CHECK(cudaMemset(C,255,bytes));
+        launch(v);
+        CHECK(cudaGetLastError());
+        CHECK(cudaMemcpy(out.data(),C,bytes,cudaMemcpyDeviceToHost));
+        if (!v.x) {
+            ref=out;
+            for (int t=0;t<64;t++) {
+                int i=rng()%N, j=rng()%N;
+                double s=0;
+                for (int k=0;k<N;k++) s+=double(a[i*N+k])*b[k*N+j];
+                if (ref[i*N+j]!=s) abort();
+            }
+        } else if (out!=ref) {
+            fprintf(stderr,"Mismatch %s %dx%d\n",v.name.c_str(),v.x,v.y);
+            exit(1);
+        }
+    }
+    cudaEvent_t start,stop;
+    CHECK(cudaEventCreate(&start));
+    CHECK(cudaEventCreate(&stop));
+    for (int round=-1;round<9;round++) {
+        std::shuffle(cases.begin(),cases.end(),rng);
+        for (auto& v : cases) {
+            int reps = (v.x ? 2 : 20)*(N==512 ? 8 : N==1024 ? 3 : 1);
+            launch(v);
+            CHECK(cudaEventRecord(start));
+            for (int r=0;r<reps;r++) launch(v);
+            CHECK(cudaGetLastError());
+            CHECK(cudaEventRecord(stop));
+            CHECK(cudaEventSynchronize(stop));
+            float ms;
+            CHECK(cudaEventElapsedTime(&ms,start,stop));
+            if (round>=0) printf("%d,%s,%d,%d,%d,%.8f\n",N,v.name.c_str(),v.x,v.y,round,ms/reps);
+        }
+    }
+    CHECK(cudaEventDestroy(start));
+    CHECK(cudaEventDestroy(stop));
+    CHECK(cudaFree(A));
+    CHECK(cudaFree(B));
+    CHECK(cudaFree(C));
+}
+
+int main(int argc,char**) {
+    cublasHandle_t h;
+    CHECK(cublasCreate(&h));
+    int version;
+    CHECK(cublasGetVersion(h,&version));
+    fprintf(stderr,"cuBLAS %d\n",version);
+    puts("n,variant,x,y,round,ms");
+    run<512>(h);
+    if (argc==1) { run<1024>(h); run<2048>(h); }
+    CHECK(cublasDestroy(h));
+}
