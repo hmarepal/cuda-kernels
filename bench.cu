@@ -43,6 +43,7 @@ template<int N> void run(cublasHandle_t handle) {
     constexpr size_t bytes = count*sizeof(float);
     std::vector<float> a(count), b(count), ref(count), out(count);
     std::mt19937 rng(42);
+    if (const char* seed=std::getenv("INPUT_SEED")) rng.seed(std::stoul(seed));
     // Exact binary fractions. Even the worst dot product fits FP32 exactly.
     for (auto* v : {&a,&b})
         for (float& f : *v) f = (int(rng()%127)-63)/64.f;
@@ -81,6 +82,37 @@ template<int N> void run(cublasHandle_t handle) {
             if (N==512) cases.push_back({"tile8d1",128,64,nullptr,nullptr,8,tiled<64,128,8,true>});
             else if (N==2048 && std::getenv("GROUP_TILES")) cases.push_back({"k16g8",128,64,nullptr,nullptr,8,tiled<64,128,16,true,8,false,8>});
             else cases.push_back({"tile16d1",128,64,nullptr,nullptr,8,tiled<64,128,16,true>});
+        }
+        if (std::getenv("COPY_TEST")) {
+            cases.resize(1);
+#define COPY(K,P,A,G) cases.push_back({"k" #K "p" #P "a" #A "g" #G,128,64,nullptr,nullptr,8,tiled<64,128,K,true,8,false,G,P,A>})
+            COPY(16,0,0,8); COPY(16,8,0,8); COPY(16,8,1,8);
+            COPY(16,4,1,8); COPY(16,0,1,8);
+            COPY(8,0,0,8); COPY(8,16,0,8); COPY(8,16,1,8);
+            COPY(8,4,2,8); COPY(8,4,2,1);
+            if (std::getenv("FIXED_TEST")) {
+                cases.resize(1);
+                COPY(16,4,2,8); COPY(16,8,2,8); COPY(16,0,1,8);
+#define FIX(P,A,G) cases.push_back({"fixedP" #P "a" #A "g" #G,128,64,nullptr,nullptr,8,tiled<64,128,16,true,8,false,G,P,A,N>})
+                FIX(0,1,8); FIX(4,1,8); FIX(8,1,8); FIX(0,1,1); FIX(4,2,8); FIX(8,2,1);
+#undef FIX
+            }
+            if (std::getenv("COPY_FINAL")) {
+                cases.resize(1);
+                if (N==512) { COPY(8,0,0,1); }
+                else { COPY(16,4,2,8); }
+            }
+            if (N==1024 && std::getenv("SMALL_TEST")) {
+                cases.resize(1);
+#define SMALL(M,W,K,P,G) cases.push_back({"smallK" #K "p" #P "g" #G,W,M,nullptr,nullptr,8,tiled<M,W,K,true,8,false,G,P,2>})
+                SMALL(64,64,8,4,1); SMALL(64,64,16,4,1); SMALL(64,64,16,4,8);
+                SMALL(128,64,16,4,1); SMALL(128,64,16,4,8); SMALL(128,64,8,4,1);
+                SMALL(64,128,16,4,1); SMALL(64,128,16,4,2); SMALL(64,128,16,4,4);
+                SMALL(64,128,16,4,8); SMALL(64,128,16,4,16);
+                if (std::getenv("COPY_FINAL")) { cases.resize(1); SMALL(64,128,16,4,16); }
+#undef SMALL
+            }
+#undef COPY
         }
     } else if (tensor) {
         cases.push_back({"wmma",32,4,nullptr,nullptr});
@@ -128,6 +160,8 @@ template<int N> void run(cublasHandle_t handle) {
                 if (ref[i*N+j]!=s) abort();
             }
         } else if (out!=ref) {
+            auto pos=std::mismatch(out.begin(),out.end(),ref.begin()).first-out.begin();
+            fprintf(stderr,"N=%d index=%ld got=%f expected=%f\n",N,long(pos),out[pos],ref[pos]);
             fprintf(stderr,"Mismatch %s %dx%d\n",v.name.c_str(),v.x,v.y);
             exit(1);
         }
@@ -181,7 +215,8 @@ int main(int argc,char**) {
     CHECK(cublasGetVersion(h,&version));
     fprintf(stderr,"cuBLAS %d\n",version);
     puts("n,variant,x,y,round,ms");
-    if (std::getenv("PROFILE_GEMM")) run<2048>(h);
+    if (std::getenv("SMALL_TEST")) run<1024>(h);
+    else if (std::getenv("PROFILE_GEMM")) run<2048>(h);
     else {
         run<512>(h);
         if (argc==1) { run<1024>(h); run<2048>(h); }

@@ -1,0 +1,20 @@
+void cutlass::Kernel2<cutlass_80_simt_sgemm_256x128_8x4_nn_align1>(T1::Params) {'FFMA': 268828672, 'LDGSTS': 3293184, 'LDG': 405504, 'LDS': 13932544, 'STS': 524288, 'BAR': 417792, 'DEPBAR': 270336}
+void tiled<(int)64, (int)128, (int)16, (bool)1, (int)8, (bool)0, (int)8>(const float *, const float *, float *, int) {'FFMA': 268435456, 'LDGSTS': 0, 'LDG': 1585152, 'LDS': 16777216, 'STS': 3145728, 'BAR': 262144, 'DEPBAR': 0}
+ l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum 0
+ l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum 0
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 0
+ Registers Per Thread register/thread 210
+ l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum 192445
+ l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum 6713272
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 0
+ Registers Per Thread register/thread 152
+void cutlass::Kernel2<cutlass_80_simt_sgemm_256x128_8x4_nn_align1>(T1::Params) {'FFMA': 268828672, 'LDGSTS': 3293184, 'LDG': 405504, 'LDS': 13932544, 'STS': 524288, 'BAR': 417792, 'DEPBAR': 270336}
+void tiled<(int)64, (int)128, (int)16, (bool)1, (int)8, (bool)0, (int)8, (int)4, (int)2, (int)0>(const float *, const float *, float *, int) {'FFMA': 268435456, 'LDGSTS': 3145728, 'LDG': 0, 'LDS': 17563648, 'STS': 0, 'BAR': 262144, 'DEPBAR': 262144}
+ l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum 0
+ l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum 0
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 0
+ Registers Per Thread register/thread 210
+ l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum 32883
+ l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum 0
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 0
+ Registers Per Thread register/thread 149

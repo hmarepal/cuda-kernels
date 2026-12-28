@@ -166,3 +166,60 @@ done
 python3 rank_tiles.py /tmp/final[456].csv
 TILED_GEMM=1 GROUP_TILES=1 TILE_FINAL=1 PROFILE_GEMM=1 ncu --profile-from-start off --clock-control none --cache-control none --metrics sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum /tmp/tiles
 ```
+
+## FP32 assembly and asynchronous copies, 2026-12-28
+
+Baseline f74eff1. Nsight Compute SourceCounters at 2048 showed cuBLAS
+cutlass_80_simt_sgemm_256x128_8x4_nn_align1 using LDGSTS for direct copies.
+See sass-results.txt lines 1–10 (before) and 11–20 (after). These are
+executed warp instruction counts grouped by opcode, including predicated
+instructions, not bytes. cuBLAS executed 3,293,184 LDGSTS. Our tiled kernel
+went from zero to 3,145,728, eliminating separate LDG and STS. Shared store
+bank conflicts went from 6,713,272 to zero. Both tensor counters were zero.
+SourceCounters uses multiple passes and unlocked clocks. Event timing is separate.
+
+Hypothesis: staging both inputs directly will beat pedantic cuBLAS at 2048.
+copies.csv and fixed.csv explore K, padding P in floats, async mode A
+(0 synchronous, 1 B only, 2 both), group G and compile-time N (fixed).
+Early unbraced constexpr branches around unroll pragmas produced incorrect
+outputs and missing FFMA. Braces restored both K=8 and K=16 validation.
+No failed timings included. The selected kernel changes A load width and
+padding as well as copying, so attribution to any single change is uncertain.
+
+Frozen validation uses the same 64×128 tile, 8×8/thread, K16 P4 A2 G8 at
+1024 and 2048, earlier synchronous K8 at 512. Same event protocol and
+exact checks as the tiling experiment, nine paired rounds per run. Seeds
+11–16 change order, 21–26 also change the inputs. All passed. Pooled
+median ms, wins by paired round and by run median against same-run cuBLAS.
+
+| N | Custom | cuBLAS | Round wins | Run wins |
+|---|---|---|---|---|
+| 512 | .028813 | .035750 | 108/108 | 12/12 |
+| 1024 | .174046 | .172021 | 33/108 | 0/12 |
+| 2048 | 1.075917 | 1.125835 | 78/108 | 11/12 |
+
+At 2048 per-run speedups range from 0.987 to 1.080. Earlier and later
+six-run pools yielded 1.045× and 1.050×. These are short repeated warm
+runs on one laptop, with correlated clocks and exactly representable data.
+The secondary 1024 search (small.csv) tested tile shape and group changes.
+Its G16 winner lost on repeat (small-31 through 36, 2/6 run wins, .172203
+vs .170299 ms). No reliable 1024 win.
+
+Run in a clean shell. Use fresh output paths to preserve original records.
+
+```sh
+nvcc -O3 -arch=native bench.cu -lcublas -o /tmp/sgemm
+bash inspect-sass.sh /tmp/sgemm
+export TILED_GEMM=1 COPY_TEST=1
+/tmp/sgemm > /tmp/copies.csv
+FIXED_TEST=1 /tmp/sgemm > /tmp/fixed.csv
+SMALL_TEST=1 /tmp/sgemm > /tmp/small.csv
+export COPY_FINAL=1
+bash inspect-sass.sh /tmp/sgemm
+# Run python3 sass_counts.py on the sass file in each printed directory.
+for i in {11..16}; do ORDER_SEED=$i /tmp/sgemm > /tmp/copy-$i.csv; done
+for i in {21..26}; do INPUT_SEED=$i ORDER_SEED=$i /tmp/sgemm > /tmp/copy-$i.csv; done
+for i in {31..36}; do SMALL_TEST=1 INPUT_SEED=$i ORDER_SEED=$i /tmp/sgemm > /tmp/small-$i.csv; done
+python3 paired.py /tmp/copy-*.csv
+python3 paired.py /tmp/small-*.csv
+```
