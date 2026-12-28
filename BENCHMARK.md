@@ -55,3 +55,34 @@ original 64×2 launch beat the selected rewrite on repeat. Timing ranges
 overlap, so avoid treating small differences as definitive. The library
 advantage was much larger than any tuning gain. This search does not
 establish an absolute maximum or isolate the reason for the library gap.
+
+## Nsight Compute 2026.4.1, 2026-12-28
+
+Run `bash profile.sh` for three fresh 2048 captures, details and assembly.
+See profile.txt for selected counters. Same correctness checks as above,
+five warmups per variant then one profiled call each in fixed order.
+Clocks and caches uncontrolled, multiple replay passes. Use the event
+benchmark above for speed comparisons. An initial pilot also requested
+DRAM byte counters that returned unavailable. DRAM throughput is available.
+
+The original reached 95.84–95.92% L1/TEX throughput with only 1.19–1.28%
+DRAM throughput. Nsight identified the load/store unit at about 95.5%.
+This supports pressure on the on-chip load path, despite high cache hit
+rates. The tuned variant still approaches peak L1/TEX throughput.
+Occupancy measures resident warps relative to capacity, not SM coverage.
+
+The cuBLAS CUTLASS SIMT path uses 210 registers/thread and 48 KiB dynamic
+shared memory/block. Global-load sectors at L1 fell by a factor of 75.85
+versus original. This ratio does not measure DRAM bytes or predict speedup.
+Tensor pipe activity was zero. In the first capture, LDGSTS and LDS.128
+show shared staging and these consecutive FFMA operands show register reuse
+(destination, multiplicands, accumulator), with independent partial sums.
+
+    R127, R132, R136, R127
+    R128, R133, R136, R128
+    R126, R133, R137, R126
+    R125, R132, R137, R125
+
+The counters cannot isolate the gain from each optimization. A controlled
+next test would add only shared tiles to the original and compare sector
+counts, load/store pressure and event times on the same inputs.

@@ -1,4 +1,5 @@
 #include <cuda_runtime.h>
+#include <cuda_profiler_api.h>
 #include <cublas_v2.h>
 #include <algorithm>
 #include <cstdio>
@@ -92,6 +93,22 @@ template<int N> void run(cublasHandle_t handle) {
             exit(1);
         }
     }
+    if (N == 2048 && std::getenv("PROFILE_GEMM")) {
+        for (auto& v : cases) {
+            if (v.x && !(v.name == "original" && v.x == 16 && v.y == 16) &&
+                !(v.name == "u32" && v.x == 32 && v.y == 16)) continue;
+            for (int i=0;i<5;i++) launch(v);
+            CHECK(cudaDeviceSynchronize());
+            CHECK(cudaProfilerStart());
+            launch(v);
+            CHECK(cudaDeviceSynchronize());
+            CHECK(cudaProfilerStop());
+        }
+        CHECK(cudaFree(A));
+        CHECK(cudaFree(B));
+        CHECK(cudaFree(C));
+        return;
+    }
     cudaEvent_t start,stop;
     CHECK(cudaEventCreate(&start));
     CHECK(cudaEventCreate(&stop));
@@ -124,7 +141,10 @@ int main(int argc,char**) {
     CHECK(cublasGetVersion(h,&version));
     fprintf(stderr,"cuBLAS %d\n",version);
     puts("n,variant,x,y,round,ms");
-    run<512>(h);
-    if (argc==1) { run<1024>(h); run<2048>(h); }
+    if (std::getenv("PROFILE_GEMM")) run<2048>(h);
+    else {
+        run<512>(h);
+        if (argc==1) { run<1024>(h); run<2048>(h); }
+    }
     CHECK(cublasDestroy(h));
 }
