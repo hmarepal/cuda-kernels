@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include "naive.cuh"
+#include "tensor.cuh"
 
 #define CHECK(expr) do { auto rc = (expr); if (rc != 0) { \
     fprintf(stderr, "%s failed (%d)\n", #expr, int(rc)); exit(1); } } while (0)
@@ -50,7 +51,11 @@ template<int N> void run(cublasHandle_t handle) {
     CHECK(cudaMemcpy(B,b.data(),bytes,cudaMemcpyHostToDevice));
 
     std::vector<Case> cases{{"cublas",0,0,nullptr,nullptr}};
-    for (auto block : {dim3(16,16),dim3(32,4),dim3(32,8),dim3(32,16),
+    bool tensor = std::getenv("TENSOR_GEMM") != nullptr;
+    if (tensor) {
+        cases.push_back({"wmma",32,4,nullptr,nullptr});
+        cases.push_back({"cublas_tf32",0,0,nullptr,nullptr});
+    } else for (auto block : {dim3(16,16),dim3(32,4),dim3(32,8),dim3(32,16),
                        dim3(64,2),dim3(64,4),dim3(128,2),dim3(16,8)}) {
         int x = block.x, y = block.y;
         if (N%x || N%y) abort();
@@ -63,12 +68,14 @@ template<int N> void run(cublasHandle_t handle) {
         cases.push_back({"u16c4",x,y,nullptr,tuned<N,16,4>});
     }
     auto launch = [&](const Case& v) {
-        if (!v.x) {
+        if (v.name == "wmma") {
+            naive_tf32<N><<<dim3(N/16,N/64),dim3(32,4)>>>(A,B,C);
+        } else if (!v.x) {
             // Column-major interpretation computes C^T = B^T A^T.
             float one=1, zero=0;
             CHECK(cublasGemmEx(handle,CUBLAS_OP_N,CUBLAS_OP_N,N,N,N,
                 &one,B,CUDA_R_32F,N,A,CUDA_R_32F,N,&zero,C,CUDA_R_32F,N,
-                CUBLAS_COMPUTE_32F_PEDANTIC,CUBLAS_GEMM_DEFAULT));
+                v.name == "cublas_tf32" ? CUBLAS_COMPUTE_32F_FAST_TF32 : CUBLAS_COMPUTE_32F_PEDANTIC,CUBLAS_GEMM_DEFAULT));
         } else {
             dim3 grid(N/v.x,N/v.y), block(v.x,v.y);
             if (v.original) matmul<<<grid,block>>>(A,B,C,N,N,N);
@@ -80,7 +87,7 @@ template<int N> void run(cublasHandle_t handle) {
         launch(v);
         CHECK(cudaGetLastError());
         CHECK(cudaMemcpy(out.data(),C,bytes,cudaMemcpyDeviceToHost));
-        if (!v.x) {
+        if (v.name == "cublas") {
             ref=out;
             for (int t=0;t<64;t++) {
                 int i=rng()%N, j=rng()%N;
@@ -95,7 +102,7 @@ template<int N> void run(cublasHandle_t handle) {
     }
     if (N == 2048 && std::getenv("PROFILE_GEMM")) {
         for (auto& v : cases) {
-            if (v.x && !(v.name == "original" && v.x == 16 && v.y == 16) &&
+            if (!tensor && v.x && !(v.name == "original" && v.x == 16 && v.y == 16) &&
                 !(v.name == "u32" && v.x == 32 && v.y == 16)) continue;
             for (int i=0;i<5;i++) launch(v);
             CHECK(cudaDeviceSynchronize());
@@ -115,7 +122,7 @@ template<int N> void run(cublasHandle_t handle) {
     for (int round=-1;round<9;round++) {
         std::shuffle(cases.begin(),cases.end(),rng);
         for (auto& v : cases) {
-            int reps = (v.x ? 2 : 20)*(N==512 ? 8 : N==1024 ? 3 : 1);
+            int reps = (tensor ? 10 : (v.x ? 2 : 20))*(N==512 ? 8 : N==1024 ? 3 : 1);
             launch(v);
             CHECK(cudaEventRecord(start));
             for (int r=0;r<reps;r++) launch(v);

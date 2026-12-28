@@ -95,3 +95,33 @@ previously selected tuned and cuBLAS median ms respectively were
 0.16915 / 0.15251 / 0.04043 (512), 1.36312 / 1.28051 / 0.17510 (1024)
 and 10.92709 / 10.39002 / 1.11391 (2048). No custom median beat the
 first cuBLAS median at its size. Same scalar kernels, no Tensor Core rewrite.
+
+## Naive TF32 WMMA vs cuBLAS, 2026-12-28
+
+Starting from 00f6c0b, test whether one 16×16 tile per warp without shared
+staging beats the historical 1.09804 ms pedantic FP32 result at 2048.
+Same inputs and checks, four warps/block, K steps of eight. Conversion is
+timed inside the kernel. Equal batch lengths of 80, 30 and 10 respectively
+per size, nine shuffled rounds per run. All elements matched pedantic FP32
+on these binary fractions. Arbitrary FP32 inputs can lose precision.
+
+```sh
+nvcc -O3 -arch=native bench.cu -lcublas -o /tmp/hemal-tc
+TENSOR_GEMM=1 /tmp/hemal-tc > tensor1.csv
+TENSOR_GEMM=1 /tmp/hemal-tc > tensor2.csv
+TENSOR_GEMM=1 PROFILE_GEMM=1 ncu --profile-from-start off --clock-control none --cache-control none --metrics sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum /tmp/hemal-tc
+```
+
+Median milliseconds, first / second run.
+
+| N | WMMA TF32 | cuBLAS FP32 | cuBLAS fast TF32 |
+|---|---|---|---|
+| 512 | .04044 / .05296 | .03917 / .03398 | .01332 / .01193 |
+| 1024 | .40438 / .46141 | .16442 / .15964 | .09129 / .08946 |
+| 2048 | 2.23314 / 2.20446 | 1.03157 / 1.01990 | .71383 / .70871 |
+
+At 2048 the WMMA middle 50% spans 2.204–2.281 and 2.172–2.226 ms.
+Both miss the target. In the separate Nsight capture (tensor-profile.txt)
+WMMA requested six times as many L1 global-load sectors as fast TF32
+cuBLAS. Tensor pipe activity was 65.79% vs 93.87%. This suggests testing
+reuse across warps, without isolating the cost of redundant loads.
