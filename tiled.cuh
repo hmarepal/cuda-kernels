@@ -1,0 +1,89 @@
+#pragma once
+
+// Aligned square FP32 GEMM. Each thread owns an Hx8 register tile.
+// Split each dimension into two groups of four for shared-memory broadcasts.
+template<int M, int W, int K, bool Double, int H=8, bool Warp=false, int Group=1>
+__global__ void tiled(const float* __restrict__ A, const float* __restrict__ B,
+                      float* __restrict__ C, int n) {
+    constexpr int T = M*W/(H*8), LA = M*K/(4*T), LB = W*K/(4*T);
+    static_assert(M*K%(4*T)==0 && W*K%(4*T)==0);
+    __shared__ float as[Double?2:1][K][M];
+    __shared__ __align__(16) float bs[Double?2:1][K][W];
+    int t=threadIdx.x, y=t/(W/8)*4, x=t%(W/8)*4;
+    if (Warp) {
+        x = ((t/32)%(W/64)*8 + t%8)*4;
+        y = ((t/32)/(W/64)*4 + (t%32)/8)*4;
+    }
+    int bx=blockIdx.x, by=blockIdx.y;
+    if constexpr (Group>1) {
+        int local=(by%Group)*gridDim.x+bx;
+        by=by/Group*Group+local%Group;
+        bx=local/Group;
+    }
+    A += by*M*n;
+    B += bx*W;
+    C += by*M*n + bx*W;
+    float acc[H][8]={};
+    float4 a[LA], b[LB];
+    auto load = [&](int k) {
+        #pragma unroll
+        for(int i=0;i<LA;i++) {
+            int q=4*(t+i*T);
+            a[i]=*reinterpret_cast<const float4*>(A+(q/K)*n+k+q%K);
+        }
+        #pragma unroll
+        for(int i=0;i<LB;i++) {
+            int q=4*(t+i*T);
+            b[i]=*reinterpret_cast<const float4*>(B+(k+q/W)*n+q%W);
+        }
+    };
+    auto stage = [&](int s) {
+        #pragma unroll
+        for(int i=0;i<LA;i++) {
+            int q=4*(t+i*T);
+            as[s][q%K][q/K]=a[i].x;
+            as[s][q%K+1][q/K]=a[i].y;
+            as[s][q%K+2][q/K]=a[i].z;
+            as[s][q%K+3][q/K]=a[i].w;
+        }
+        #pragma unroll
+        for(int i=0;i<LB;i++) {
+            int q=4*(t+i*T);
+            *reinterpret_cast<float4*>(&bs[s][q/W][q%W])=b[i];
+        }
+    };
+    load(0);
+    stage(0);
+    __syncthreads();
+    for(int k=0;k<n;k+=K) {
+        int s=Double ? (k/K)%2 : 0;
+        if(k+K<n) load(k+K);
+        #pragma unroll
+        for(int p=0;p<K;p++) {
+            float l[H], r[8];
+            #pragma unroll
+            for(int i=0;i<H;i++) {
+                l[i]=as[s][p][y+i%4+i/4*(M/(H/4))];
+            }
+            #pragma unroll
+            for(int i=0;i<8;i++) {
+                r[i]=bs[s][p][x+i%4+i/4*(W/2)];
+            }
+            #pragma unroll
+            for(int i=0;i<H;i++)
+                #pragma unroll
+                for(int j=0;j<8;j++) acc[i][j]=fmaf(l[i],r[j],acc[i][j]);
+        }
+        if(k+K<n) {
+            if(!Double) __syncthreads();
+            stage(Double ? 1-s : 0);
+            __syncthreads();
+        }
+    }
+    #pragma unroll
+    for(int i=0;i<H;i++)
+        #pragma unroll
+        for(int j=0;j<8;j+=4)
+            *reinterpret_cast<float4*>(C+(y+i%4+i/4*(M/(H/4)))*n+x+j/4*(W/2))=
+                make_float4(acc[i][j],acc[i][j+1],acc[i][j+2],acc[i][j+3]);
+}

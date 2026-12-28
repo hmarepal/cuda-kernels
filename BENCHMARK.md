@@ -125,3 +125,44 @@ Both miss the target. In the separate Nsight capture (tensor-profile.txt)
 WMMA requested six times as many L1 global-load sectors as fast TF32
 cuBLAS. Tensor pipe activity was 65.79% vs 93.87%. This suggests testing
 reuse across warps, without isolating the cost of redundant loads.
+
+## CUDA core tiling vs pedantic FP32 cuBLAS, 2026-12-28
+
+Starting at 35b794b. Test whether shared staging, vector loads and register
+tiles together reduce warm median device time below cuBLAS. Same machine,
+input seed, correctness checks and event method as above. Each side gets
+80/30/10 calls per batch at 512/1024/2048. All checks passed.
+
+tiled1.csv records the initial 12 candidates. tiled-search.csv adds taller
+register tiles and warp mappings. CSV x/y are output tile width/height.
+tileKdD uses K steps of K and D=1 enables two shared buffers. hHkKwR
+changes register height H and warp mapping R. Final picks use 64 rows ×
+128 columns per block, 8×8 per thread and double buffering, K=8 for 512
+and 16 otherwise. tile-final1–3 tested those picks. tile-group.csv tested
+reordering blocks in groups of G rows (kKgG). The small 2048 search wins
+did not hold up in either series of follow-ups. The final build explicitly
+aligns shared B to 16 bytes and uses group 8 at 2048 in runs 4–6.
+
+Pooled median ms across 27 rounds from tile-final4–6, with paired wins.
+See rank_tiles.py for individual run medians and interquartile ranges.
+
+| N | Custom | cuBLAS | Custom wins |
+|---|---|---|---|
+| 512 | 0.030374 | 0.036176 | 27/27 |
+| 1024 | 0.180156 | 0.170257 | 5/27 |
+| 2048 | 1.132643 | 1.102746 | 11/27 |
+
+Nsight at 2048 showed zero Tensor activity on both sides (tile-profile.txt
+and tile-group-profile.txt). Grouping did not reduce global-load sectors.
+The 512 win applies to these aligned, repeatedly reused buffers, clock
+conditions and library mode. No claim about general shapes or cold inputs.
+
+```sh
+nvcc -O3 -arch=native bench.cu -lcublas -o /tmp/tiles
+TILED_GEMM=1 /tmp/tiles > /tmp/search.csv
+for i in 4 5 6; do
+  TILED_GEMM=1 GROUP_TILES=1 TILE_FINAL=1 ORDER_SEED=$i /tmp/tiles > /tmp/final$i.csv
+done
+python3 rank_tiles.py /tmp/final[456].csv
+TILED_GEMM=1 GROUP_TILES=1 TILE_FINAL=1 PROFILE_GEMM=1 ncu --profile-from-start off --clock-control none --cache-control none --metrics sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum /tmp/tiles
+```

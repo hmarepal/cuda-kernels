@@ -9,6 +9,7 @@
 #include <vector>
 #include "naive.cuh"
 #include "tensor.cuh"
+#include "tiled.cuh"
 
 #define CHECK(expr) do { auto rc = (expr); if (rc != 0) { \
     fprintf(stderr, "%s failed (%d)\n", #expr, int(rc)); exit(1); } } while (0)
@@ -33,6 +34,8 @@ struct Case {
     int x, y;
     decltype(&matmul) original;
     void (*special)(const float*, const float*, float*);
+    int height = 8;
+    void (*tile)(const float*, const float*, float*, int) = nullptr;
 };
 
 template<int N> void run(cublasHandle_t handle) {
@@ -52,7 +55,34 @@ template<int N> void run(cublasHandle_t handle) {
 
     std::vector<Case> cases{{"cublas",0,0,nullptr,nullptr}};
     bool tensor = std::getenv("TENSOR_GEMM") != nullptr;
-    if (tensor) {
+    bool tiles = std::getenv("TILED_GEMM") != nullptr;
+    if (tiles) {
+        static_assert(N%128==0);
+#define ADD(M,W,K,D) cases.push_back({"tile" #K "d" #D,W,M,nullptr,nullptr,8,tiled<M,W,K,D>})
+#define SHAPE(M,W) ADD(M,W,8,0); ADD(M,W,8,1); ADD(M,W,16,1)
+        SHAPE(128,128); SHAPE(64,128); SHAPE(128,64); SHAPE(64,64);
+#define ALT(M,W,K,H,R) cases.push_back({"h" #H "k" #K "w" #R,W,M,nullptr,nullptr,H,tiled<M,W,K,true,H,R>})
+        ALT(64,128,8,8,1); ALT(128,128,8,8,1);
+        ALT(128,128,8,16,0); ALT(128,128,8,16,1);
+        ALT(128,64,8,16,0); ALT(64,128,8,16,0);
+        ALT(128,128,16,16,0); ALT(128,128,16,16,1);
+#undef ALT
+#undef SHAPE
+#undef ADD
+        if (std::getenv("GROUP_TILES")) {
+            cases.resize(1);
+#define GROUPED(K,G) cases.push_back({"k" #K "g" #G,128,64,nullptr,nullptr,8,tiled<64,128,K,true,8,false,G>})
+            GROUPED(8,1); GROUPED(8,4); GROUPED(8,8);
+            GROUPED(16,1); GROUPED(16,2); GROUPED(16,4); GROUPED(16,8);
+#undef GROUPED
+        }
+        if (std::getenv("TILE_FINAL")) {
+            cases.resize(1);
+            if (N==512) cases.push_back({"tile8d1",128,64,nullptr,nullptr,8,tiled<64,128,8,true>});
+            else if (N==2048 && std::getenv("GROUP_TILES")) cases.push_back({"k16g8",128,64,nullptr,nullptr,8,tiled<64,128,16,true,8,false,8>});
+            else cases.push_back({"tile16d1",128,64,nullptr,nullptr,8,tiled<64,128,16,true>});
+        }
+    } else if (tensor) {
         cases.push_back({"wmma",32,4,nullptr,nullptr});
         cases.push_back({"cublas_tf32",0,0,nullptr,nullptr});
     } else for (auto block : {dim3(16,16),dim3(32,4),dim3(32,8),dim3(32,16),
@@ -68,7 +98,9 @@ template<int N> void run(cublasHandle_t handle) {
         cases.push_back({"u16c4",x,y,nullptr,tuned<N,16,4>});
     }
     auto launch = [&](const Case& v) {
-        if (v.name == "wmma") {
+        if (v.tile) {
+            v.tile<<<dim3(N/v.x,N/v.y),v.x*v.y/(8*v.height)>>>(A,B,C,N);
+        } else if (v.name == "wmma") {
             naive_tf32<N><<<dim3(N/16,N/64),dim3(32,4)>>>(A,B,C);
         } else if (!v.x) {
             // Column-major interpretation computes C^T = B^T A^T.
@@ -102,7 +134,7 @@ template<int N> void run(cublasHandle_t handle) {
     }
     if (N == 2048 && std::getenv("PROFILE_GEMM")) {
         for (auto& v : cases) {
-            if (!tensor && v.x && !(v.name == "original" && v.x == 16 && v.y == 16) &&
+            if (!tiles && !tensor && v.x && !(v.name == "original" && v.x == 16 && v.y == 16) &&
                 !(v.name == "u32" && v.x == 32 && v.y == 16)) continue;
             for (int i=0;i<5;i++) launch(v);
             CHECK(cudaDeviceSynchronize());
@@ -119,10 +151,11 @@ template<int N> void run(cublasHandle_t handle) {
     cudaEvent_t start,stop;
     CHECK(cudaEventCreate(&start));
     CHECK(cudaEventCreate(&stop));
+    if (const char* seed=std::getenv("ORDER_SEED")) rng.seed(std::stoul(seed));
     for (int round=-1;round<9;round++) {
         std::shuffle(cases.begin(),cases.end(),rng);
         for (auto& v : cases) {
-            int reps = (tensor ? 10 : (v.x ? 2 : 20))*(N==512 ? 8 : N==1024 ? 3 : 1);
+            int reps = ((tensor || tiles) ? 10 : (v.x ? 2 : 20))*(N==512 ? 8 : N==1024 ? 3 : 1);
             launch(v);
             CHECK(cudaEventRecord(start));
             for (int r=0;r<reps;r++) launch(v);
