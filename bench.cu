@@ -133,6 +133,14 @@ template<int N> void run(cublasHandle_t handle) {
         }
     } else if (tensor) {
         cases.push_back({"wmma",32,4,nullptr,nullptr});
+        if (std::getenv("STAGED_TF32")) {
+#define WM(R,S,K) cases.push_back({"wm" #R #S "k" #K,32*S,32*R,nullptr,nullptr,8,staged_tf32<R,S,K>})
+            WM(2,2,8); WM(2,2,16); WM(2,2,32); WM(2,4,16); WM(4,2,16); WM(4,4,16);
+#undef WM
+#define DIRECT(R,S) cases.push_back({"direct" #R #S,32*S,32*R,nullptr,nullptr,8,staged_tf32<R,S,8,true>})
+            DIRECT(2,2); DIRECT(2,4); DIRECT(4,2); DIRECT(4,4);
+#undef DIRECT
+        }
         cases.push_back({"cublas_tf32",0,0,nullptr,nullptr});
     } else for (auto block : {dim3(16,16),dim3(32,4),dim3(32,8),dim3(32,16),
                        dim3(64,2),dim3(64,4),dim3(128,2),dim3(16,8)}) {
@@ -147,7 +155,9 @@ template<int N> void run(cublasHandle_t handle) {
         cases.push_back({"u16c4",x,y,nullptr,tuned<N,16,4>});
     }
     auto launch = [&](const Case& v) {
-        if (v.tile) {
+        if (tensor && !tiles && v.tile) {
+            v.tile<<<dim3(N/v.x,N/v.y),dim3(32,4)>>>(A,B,C,N);
+        } else if (v.tile) {
             v.tile<<<dim3(N/v.x,N/v.y,v.split),v.x*v.y/(8*v.height)>>>(A,B,C,N);
             if (v.split==2) merge_partials<<<count/256,256>>>(C,count);
         } else if (v.name == "wmma") {

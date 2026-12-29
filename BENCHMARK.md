@@ -274,3 +274,40 @@ BANK_TEST=compare bash inspect-sass.sh /tmp/bank
 PROFILE_1024=1 BANK_TEST=64x128k8h16w0p4 bash inspect-sass.sh /tmp/bank
 # Pass the three printed directories to python3 bank-report.py in order.
 ```
+
+## TF32 warp reuse and shared staging, 2026-12-28
+
+Starting at 2089641. Test whether reusing WMMA fragments across several
+outputs and staging inputs once per block closes the gap to fast TF32.
+Same laptop, inputs, exact checks, CUDA events and batch sizes as the
+naive TF32 study. tf-search.csv covers six staged kernels. tf-direct.csv
+adds four direct-load controls. wmRSkK means R by S accumulator fragments
+per warp, depth K per stage. directRS bypasses staging. CSV x,y represent
+output tile width and height for these variants, block dimensions for wmma.
+The old scalar FP32 implementation remains separate.
+
+Pooled median milliseconds in tf-61 through tf-63 (27 rounds, varied data
+and order). Report the same wm22k8 tile across sizes for comparison.
+
+| N | Naive | wm22k8 | cuBLAS pedantic | cuBLAS fast TF32 |
+|---|---|---|---|---|
+|512|.03267|.03100|.03344|.01050|
+|1024|.37220|.21773|.17919|.09618|
+|2048|2.28367|1.60945|1.05537|.73848|
+
+2048 middle 50% was 1.503–1.790 ms staged and .681–.813 ms fast cuBLAS.
+All checks passed on the exactly representable inputs. This does not
+establish accuracy for arbitrary floats. The 512 gain is small relative
+to timing variation. In tf-profile.txt the staged and library TF32 paths
+have identical global-load sector counts at L1. Active tensor cycles alone
+do not measure FLOPs per cycle. No single cause of the gap was isolated.
+
+Run from a shell with other benchmark modes unset.
+
+```sh
+nvcc -O3 -arch=native bench.cu -lcublas -o /tmp/tfopt2
+export TENSOR_GEMM=1 STAGED_TF32=1
+for i in 61 62 63; do INPUT_SEED=$i ORDER_SEED=$i /tmp/tfopt2 > /tmp/tf-$i.csv; done
+python3 rank_tiles.py /tmp/tf-6?.csv
+PROFILE_GEMM=1 ncu --profile-from-start off --cache-control none --clock-control none --metrics sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum /tmp/tfopt2
+```

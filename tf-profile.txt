@@ -1,0 +1,39 @@
+ void cutlass::Kernel2<cutlass_80_simt_sgemm_256x128_8x4_nn_align1>(T1::Params) (128, 1, 4)x(256, 1, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 14156288
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 0
+ void naive_tf32<2048>(const float *, const float *, float *) (128, 32, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 201326592
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 66.81
+ void staged_tf32<2, 2, 8, 0>(const float *, const float *, float *, int) (32, 32, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 33554432
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 91.43
+ void staged_tf32<2, 2, 16, 0>(const float *, const float *, float *, int) (32, 32, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 33554432
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 90.24
+ void staged_tf32<2, 2, 32, 0>(const float *, const float *, float *, int) (32, 32, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 33554432
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 84.67
+ void staged_tf32<2, 4, 16, 0>(const float *, const float *, float *, int) (16, 32, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 25165824
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 88.19
+ void staged_tf32<4, 2, 16, 0>(const float *, const float *, float *, int) (32, 16, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 25165824
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 78.61
+ void staged_tf32<4, 4, 16, 0>(const float *, const float *, float *, int) (16, 16, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 16777216
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 79.02
+ void staged_tf32<2, 2, 8, 1>(const float *, const float *, float *, int) (32, 32, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 100663296
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 91.21
+ void staged_tf32<2, 4, 8, 1>(const float *, const float *, float *, int) (16, 32, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 67108864
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 87.37
+ void staged_tf32<4, 2, 8, 1>(const float *, const float *, float *, int) (32, 16, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 83886080
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 87.67
+ void staged_tf32<4, 4, 8, 1>(const float *, const float *, float *, int) (16, 16, 1)x(32, 4, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 50331648
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 73.94
+ void cutlass::Kernel2<cutlass_80_tensorop_s1688gemm_64x64_16x6_nn_align4>(T1::Params) (256, 4, 1)x(128, 1, 1), Context 1, Stream 7, Device 0, CC 12.0
+ l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum sector 33554432
+ sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed % 93.87
